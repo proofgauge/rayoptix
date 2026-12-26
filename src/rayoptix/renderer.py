@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from rayoptix import _gif
 from rayoptix.physics import (
     LAMBDA_C,
     LAMBDA_D,
@@ -713,6 +714,7 @@ def render_demo_gif(
     path: str | Path, frames: int = 40, fps: int = 10, width: int = 480, height: int = 270
 ) -> Path:
     """Prism incidence sweep followed by lens beam-angle sweep with live caustics."""
+    _gif.validate(frames, fps)
     imgs: list[Image.Image] = []
     half = frames // 2
     for i in range(frames):
@@ -726,14 +728,4 @@ def render_demo_gif(
             bench = build_bench("lens-caustics", beam_angle=ang)
         im = render_scene(bench, width * 2, height * 2).resize((width, height), Image.LANCZOS)
         imgs.append(im.convert("P", palette=Image.ADAPTIVE, colors=255))
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    imgs[0].save(
-        path,
-        save_all=True,
-        append_images=imgs[1:],
-        duration=int(1000 / fps),
-        loop=0,
-        optimize=False,  # keep every frame even when neighbours quantise identically
-    )
-    return path
+    return _gif.save(path, imgs, fps)

@@ -159,7 +159,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"wrote {render_proof_sheet(args.output)}")
         return 0
     if args.command == "demo":
-        print(f"wrote {render_demo_gif(args.output, frames=args.frames, fps=args.fps)}")
+        try:
+            out = render_demo_gif(args.output, frames=args.frames, fps=args.fps)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        print(f"wrote {out}")
         return 0
     if args.command == "studio":
         serve_studio(args.host, args.port)
