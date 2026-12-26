@@ -6,7 +6,7 @@ import argparse
 import json
 from pathlib import Path
 
-from rayoptix.physics import GLASS_CHOICES
+from rayoptix.physics import GLASS_CHOICES, RELATIVE_CUTOFF, power_report
 from rayoptix.presets import PRESET_INFO, list_presets
 from rayoptix.renderer import (
     build_bench,
@@ -70,6 +70,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("trace", help="Trace one preset and print optical telemetry.")
     p.add_argument("preset", choices=list_presets())
     p.add_argument(
+        "--max-depth", type=int, help="Maximum interactions per path (0–60, default from preset)."
+    )
+    p.add_argument(
         "--json",
         action="store_true",
         dest="as_json",
@@ -114,7 +117,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"wrote {out}")
         return 0
     if args.command == "trace":
+        if args.max_depth is not None:
+            if not 0 <= args.max_depth <= 60:
+                parser.error("--max-depth must be between 0 and 60")
+            bench.max_depth = args.max_depth
         results = simulate(bench)
+        power = power_report(results)
         values = measurements(bench, results)
         rows = telemetry(bench, results, values=values)
         data = {
@@ -131,6 +139,8 @@ def main(argv: list[str] | None = None) -> int:
             "surface_hits": sum(r.hits for r in results),
             "segments": sum(len(r.segments) for r in results),
             "tir_events": sum(r.tir_events for r in results),
+            "termination": {"max_depth": bench.max_depth, "relative_cutoff": RELATIVE_CUTOFF},
+            "power": power,
             "measurements": values,
             "telemetry": dict(rows),
         }
@@ -140,6 +150,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{bench.title} ({bench.key})")
             for k, v in rows:
                 print(f"  {k:18s} {v}")
+            print(f"  {'escaped power':18s} {power['escaped']:.8g} / {power['launched']:.8g}")
+            print(f"  {'unresolved':18s} {power['unresolved_fraction']:.5%}")
             print(f"  {'segments':18s} {data['segments']}")
             print(f"  {'TIR events':18s} {data['tir_events']}")
         return 0

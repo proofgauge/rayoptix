@@ -201,11 +201,12 @@ def test_render_frame():
 
 def test_proof_sheet_and_gif(tmp_path):
     sheet = render_proof_sheet(tmp_path / "sheet.png", panel_w=320, panel_h=180)
-    assert Image.open(sheet).size == (320 * 3 + 14 * 4, 64 + 180 * 2 + 14 * 3)
+    with Image.open(sheet) as im:
+        assert im.size == (320 * 3 + 14 * 4, 64 + 180 * 2 + 14 * 3)
     gif = render_demo_gif(tmp_path / "demo.gif", frames=4, width=240, height=135)
-    im = Image.open(gif)
-    assert im.size == (240, 135)
-    assert im.n_frames == 4
+    with Image.open(gif) as im:
+        assert im.size == (240, 135)
+        assert im.n_frames == 4
 
 
 def test_cli(tmp_path, capsys):
@@ -213,7 +214,8 @@ def test_cli(tmp_path, capsys):
     assert "newton-prism" in capsys.readouterr().out
     out = tmp_path / "x.png"
     assert main(["render", "fiber-tir", "-o", str(out), "--width-px", "320", "--height-px", "180"]) == 0
-    assert Image.open(out).size == (320, 180)
+    with Image.open(out) as im:
+        assert im.size == (320, 180)
     capsys.readouterr()
     assert main(["trace", "cassegrain-telescope", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
@@ -244,8 +246,10 @@ def test_studio_server():
             ).read()
         )
         assert data["preset"] == "fiber-tir"
-        with pytest.raises(urllib.error.HTTPError):
+        with pytest.raises(urllib.error.HTTPError) as exc:
             urllib.request.urlopen(f"http://127.0.0.1:{port}/api/render?preset=bad")
+        with exc.value as response:
+            assert response.code == 400
     finally:
         server.shutdown()
         server.server_close()

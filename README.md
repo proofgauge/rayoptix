@@ -135,6 +135,54 @@ These are geometric-optics teaching models. Tracing stops at a depth or brightne
 threshold. The rendered colours, glow and exposure are illustrative. Use the numeric
 measurements for comparisons across runs, as fonts and image codecs may vary.
 
+### Account for the power in a trace
+
+```bash
+rayoptix trace newton-prism --max-depth 1 --json > shallow.json
+rayoptix trace newton-prism --max-depth 14 --json > deep.json
+rayoptix trace cassegrain-telescope --json > mirrors.json
+```
+
+The first trace stops at the second prism face, before the second transmission.
+About 85.49% of the input is unresolved, so the fan angle is unavailable. At
+depth 14 the unresolved fraction falls to about 0.00116% and the direct fan
+spans 6.044974°. The CLI accepts depths from 0 to 60. The `termination` object
+records the active depth and cutoff.
+
+The `power` object accounts for equal-power wavelength samples in relative
+source units. The Python equivalent is `rayoptix.power_report(results)`.
+Each source contributes its configured intensity once across all spatial
+positions and wavelengths.
+
+| Field | Interpretation |
+| --- | --- |
+| `launched` | Total input |
+| `escaped` | Power on all paths leaving the optics, including misses and reflections |
+| `absorbed` | Opaque stops and mirror backs |
+| `mirror_loss` | Coating loss of 1.5% per reflection |
+| `below_cutoff` | Weak branches omitted by the tracer |
+| `depth_limited` | Power still encountering surfaces at the depth limit |
+| `unresolved_fraction` | Sum of the two truncation terms divided by the input |
+| `balance_error` | Input minus the five terminal terms, normally close to roundoff |
+
+For the telescope, seven of the fifteen spatial rays strike the back of
+the secondary mirror. Eight undergo two reflections. The escaping power
+should therefore equal `(8/15) × 0.985² ≈ 0.51745333`. A small balance
+error verifies accounting. The unresolved fraction separately describes
+the amount of power whose final destination is unknown.
+
+The source tracer now drops a dielectric branch below `2e-5` of its own
+incident sample at launch. Repeating the same zero-width fibre path 100
+times preserves its bounces per launch. The low-level `trace_ray` API still
+takes an absolute `min_intensity`. Individual segments and exit tuples
+keep their per-wavelength intensities.
+
+RGB display weights are separate from the scalar budget. At zero dispersion
+the overlapping white spectrum stays neutral as the sample count changes.
+For custom broadband sources with only one or two samples, the renderer uses
+a neutral d-line probe or the centres of two wavelength intervals (475 and
+625 nm). Set `Source.lam` for a specific monochromatic source.
+
 ## Studio
 
 `rayoptix studio` starts a dark-mode local web UI (standard library only) with controls for

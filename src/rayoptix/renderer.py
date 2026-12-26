@@ -118,15 +118,12 @@ def accumulate(
 ) -> None:
     for res in results:
         for s in res.segments:
-            col = np.array(s.color, float)
+            col = np.asarray(s.color, float)
             if white_input and s.depth == 0 and s.medium == "air":
-                col = np.array([1.0, 1.0, 1.0]) / max(1.0, col.sum() and 1.0)
-                # whiten: incoming multi-spectral bundle sums to white already, but draw as
-                # neutral white with the bundle's total energy
-            inten = s.intensity
-            if white_input and s.depth == 0 and s.medium == "air":
-                pass
-            _splat_segment(buf, view, s.p0, s.p1, col, inten * gain)
+                # Each RGB column already sums to one across wavelengths.
+                # Preserve the same total when whitening the shared path.
+                col = np.full(3, col.mean())
+            _splat_segment(buf, view, s.p0, s.p1, col, s.intensity * gain)
 
 
 def _background(w: int, h: int) -> np.ndarray:
@@ -430,7 +427,11 @@ def draw_annotations(
     def label(p, text, color=(230, 236, 255, 235), dx=6, dy=-6):
         x, y = view.px(p)
         w = dr.textlength(text, font=f)
-        x, y = placer.place(x + dx, y + dy - fs, w + 6, fs + 4)
+        if x + dx + w + 6 > img.width:
+            dx = -abs(dx) - w - 6
+        x = max(0, min(img.width - w - 7, x + dx))
+        y = max(0, min(img.height - fs - 5, y + dy - fs))
+        x, y = placer.place(x, y, w + 6, fs + 4)
         dr.rectangle([x, y, x + w + 6, y + fs + 4], fill=(6, 8, 16, 170))
         dr.text((x + 3, y + 1), text, font=f, fill=color)
 
@@ -525,7 +526,7 @@ def render_scene(
     if bench.key == "fiber-tir":
         gain = 1.6
     white_input = bench.key not in ("fiber-tir",)
-    _accumulate_white(hdr, view, results, gain, white_input)
+    accumulate(hdr, view, results, gain, white_input)
     if bench.key == "rainbow-droplet":
         # The bows carry only ~4% (primary) and ~1% (secondary) of the incident energy;
         # a separate exposure for the back-scattered branches lets them glow.
@@ -544,19 +545,6 @@ def render_scene(
     return img
 
 
-def _accumulate_white(hdr, view, results, gain, white_input) -> None:
-    for res in results:
-        for s in res.segments:
-            col = np.asarray(s.color, float)
-            inten = s.intensity
-            if white_input and s.depth == 0 and s.medium == "air":
-                # Per-wavelength weights sum to 1 across the spectrum; draw the shared path
-                # as neutral light carrying that wavelength's share of the energy.
-                _splat_segment(hdr, view, s.p0, s.p1, np.ones(3) * col.sum() / 1.0 * 1.0, inten * gain * 0.0 + inten * gain * (col.sum()))
-                continue
-            _splat_segment(hdr, view, s.p0, s.p1, col / max(col.max(), 1e-9) * min(1.0, col.sum() * 3.0) ** 0.0, inten * gain * col.sum() * 3.0)
-
-
 def _accumulate_bow(buf, view: View, results: list[TraceResult], gain: float) -> None:
     for res in results:
         for s in res.segments:
@@ -565,8 +553,7 @@ def _accumulate_bow(buf, view: View, results: list[TraceResult], gain: float) ->
             if s.medium != "air" or s.depth not in (3, 4):
                 continue
             col = np.asarray(s.color, float)
-            c = col / max(col.max(), 1e-9)
-            _splat_segment(buf, view, s.p0, s.p1, c, s.intensity * gain * col.sum() * 3.0)
+            _splat_segment(buf, view, s.p0, s.p1, col, s.intensity * gain)
 
 
 def _draw_hud(img, bench: Bench, results, scale: float, placer: LabelPlacer) -> None:
@@ -652,7 +639,7 @@ def _draw_focus_insets(
                 bounds = (bench.bounds[0], view.bounds[1], *bench.bounds[2:])
                 result = trace_source(bench.surfaces, src, bounds, dispersion=bench.dispersion)
             src_results.append(result)
-        _accumulate_white(sub, view, src_results, 9.0 * 13 / 24 * 1.6, True)
+        accumulate(sub, view, src_results, 9.0 * 13 / 24 * 1.6, True)
         panel = tone_map(np.array([4.0, 5.0, 10.0]), sub, 1.0)
         crop = Image.fromarray(np.clip(panel, 0, 255).astype(np.uint8))
         img.paste(crop, (x0, y_top))

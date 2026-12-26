@@ -9,7 +9,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from rayoptix.physics import GLASS_CHOICES, MATERIAL_NAMES
+from rayoptix.physics import GLASS_CHOICES, MATERIAL_NAMES, power_report
 from rayoptix.presets import PRESET_INFO, get_preset, list_presets
 from rayoptix.renderer import build_bench, render_scene, simulate, telemetry
 
@@ -92,9 +92,14 @@ def render_studio_payload(
     img = render_scene(bench, *size, results=results)
     buf = io.BytesIO()
     img.save(buf, format="PNG")
+    power = power_report(results)
+    rows = telemetry(bench, results)
+    rows.append(("escaped power", f"{power['escaped']:.6g} / {power['launched']:.6g}"))
+    rows.append(("unresolved", f"{power['unresolved_fraction']:.5%}"))
     return {
         "image": base64.b64encode(buf.getvalue()).decode("ascii"),
-        "telemetry": telemetry(bench, results),
+        "telemetry": rows,
+        "power": power,
         "preset": preset,
     }
 
