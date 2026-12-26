@@ -6,6 +6,9 @@ import math
 from dataclasses import dataclass, field
 
 from rayoptix.physics import (
+    GLASS_CHOICES,
+    LAMBDA_MAX,
+    MATERIAL_NAMES,
     Arc,
     Hyperbola,
     Parabola,
@@ -13,6 +16,7 @@ from rayoptix.physics import (
     Source,
     Surface,
     polygon,
+    refractive_index,
 )
 
 Bounds = tuple[float, float, float, float]
@@ -74,9 +78,11 @@ def lens_face(
     if math.isinf(radius):
         pb, pt = (vertex_x, -half), (vertex_x, half)
         return Segment(front=front, back=back, group=group, a=pb, b=pt), [pb, pt], (pb, pt)
+    if abs(radius) < half:
+        raise ValueError("lens radius must cover the clear aperture")
     cx = vertex_x + radius
     rr = abs(radius)
-    dx = math.sqrt(max(rr * rr - half * half, 1e-12))
+    dx = math.sqrt(rr * rr - half * half)
     xr = vertex_x + radius - math.copysign(dx, radius)
     pb, pt = (xr, -half), (xr, half)
     ab = math.atan2(-half, xr - cx)
@@ -92,6 +98,19 @@ def lens_face(
     if pts[0][1] > pts[-1][1]:
         pts.reverse()
     return arc, pts, (pb, pt)
+
+
+def _interface(vertex, radius, half, left, right):
+    """Assign materials in physical left-to-right order, independent of the surface normal."""
+    # Curved faces point away from their centre. A vertical segment has normal +x.
+    front, back = (left, right) if 0 < radius < math.inf else (right, left)
+    return lens_face(vertex, radius, half, front, back)
+
+
+def _rim(left, right, inside, outside="air"):
+    # A segment running left to right has a downward normal on *both* rims.
+    front, back = (inside, outside) if left[1] > 0 else (outside, inside)
+    return Segment(front=front, back=back, group="rim", outline=False, a=left, b=right)
 
 
 def lens_element(
@@ -110,27 +129,14 @@ def lens_element(
     ``r_left``/``r_right`` are signed radii; r_left > 0 convex on the left, r_right < 0
     convex on the right.
     """
-    fl, pl, (lb, lt) = lens_face(x_left, r_left, half, mat_left, mat_inside)
-    x_right = x_left + thickness
-    # right face: geometric normal of curved arc points away from centre = +x for convex right (r<0)
-    fr, pr, (rb, rt) = lens_face(x_right, r_right, half, mat_right, mat_inside)
-    if math.isinf(r_right):
-        fr.front, fr.back = mat_right, mat_inside
+    fl, pl, (lb, lt) = _interface(x_left, r_left, half, mat_left, mat_inside)
+    fr, pr, (rb, rt) = _interface(x_left + thickness, r_right, half, mat_inside, mat_right)
     surfaces: list[Surface] = [fl, fr]
-    # rims connect left rim to right rim
-    for (lx, ly), (rx, ry) in ((lt, rt), (lb, rb)):
-        if abs(rx - lx) > 1e-9:
-            # top rim normal +y -> front above (air side = mat_left if same both sides)
-            top = ly > 0
-            seg = Segment(
-                front=mat_left if top else mat_inside,
-                back=mat_inside if top else mat_left,
-                group="rim",
-                outline=False,
-                a=(lx, ly),
-                b=(rx, ry),
-            )
-            surfaces.append(seg)
+    for left, right in ((lt, rt), (lb, rb)):
+        if right[0] < left[0] - 1e-9:
+            raise ValueError("lens faces cross inside the clear aperture")
+        if right[0] > left[0] + 1e-9:
+            surfaces.append(_rim(left, right, mat_inside, mat_left))
     outline = pl + pr[::-1]
     if y0:
         for s in surfaces:
@@ -160,31 +166,16 @@ def doublet(
     y0: float = 0.0,
 ) -> tuple[list[Surface], list[Body]]:
     """Cemented crown + flint doublet: front radius r1, cemented radius r2, back radius r3."""
-    f1, p1, (lb, lt) = lens_face(x_left, r1, half, "air", crown)
+    f1, p1, (lb, lt) = _interface(x_left, r1, half, "air", crown)
     xc = x_left + t1
-    # cemented interface: normal points away from its centre; label sides explicitly below
-    fc, pc, (cb, ct) = lens_face(xc, r2, half, crown, flint)
-    # Determine which side of the cemented arc is "left": geometric normal points away from
-    # centre. For r2 > 0 centre is to the right, normal points left -> front = crown.
-    if math.isinf(r2) or r2 > 0:
-        fc.front, fc.back = crown, flint
-    else:
-        fc.front, fc.back = flint, crown
-    f3, p3, (rb, rt) = lens_face(xc + t2, r3, half, "air", flint)
+    fc, pc, (cb, ct) = _interface(xc, r2, half, crown, flint)
+    f3, p3, (rb, rt) = _interface(xc + t2, r3, half, flint, "air")
     surfaces: list[Surface] = [f1, fc, f3]
-    for (ax, ay), (bx, by), mat in ((lt, ct, crown), (lb, cb, crown), (ct, rt, flint), (cb, rb, flint)):
-        if abs(bx - ax) > 1e-9:
-            top = ay > 0
-            surfaces.append(
-                Segment(
-                    front="air" if top else mat,
-                    back=mat if top else "air",
-                    group="rim",
-                    outline=False,
-                    a=(ax, ay),
-                    b=(bx, by),
-                )
-            )
+    for left, right, mat in ((lt, ct, crown), (lb, cb, crown), (ct, rt, flint), (cb, rb, flint)):
+        if right[0] < left[0] - 1e-9:
+            raise ValueError("doublet faces cross inside the clear aperture")
+        if right[0] > left[0] + 1e-9:
+            surfaces.append(_rim(left, right, mat))
     body_crown = Body(p1 + pc[::-1], crown)
     body_flint = Body(pc + p3[::-1], flint)
     if y0:
@@ -222,7 +213,7 @@ def build_newton_prism(material: str = "sf11") -> Bench:
     return Bench(
         key="newton-prism",
         title="Newton Prism",
-        subtitle="SF11 flint equilateral prism · white light dispersion",
+        subtitle=f"{MATERIAL_NAMES[material]} equilateral prism · white light dispersion",
         bounds=bounds,
         surfaces=surfaces,
         sources=[src],
@@ -273,7 +264,7 @@ def build_rainbow_droplet(material: str = "water") -> Bench:
     return Bench(
         key="rainbow-droplet",
         title="Rainbow Droplet",
-        subtitle="Spherical water drop · 42° primary & 51° secondary bow",
+        subtitle=f"{MATERIAL_NAMES[material]} sphere · stationary rays at 589 nm",
         bounds=bounds,
         surfaces=[drop],
         sources=[src_top, src_bot],
@@ -381,7 +372,7 @@ def build_fiber_tir(material: str = "bk7") -> Bench:
 
 
 def build_achromat(material: str = "bk7") -> Bench:
-    half = 1.5
+    half = 1.45  # positive edge thickness at the cemented interface
     # top: single BK7 bi-convex lens; bottom: crown + flint cemented doublet
     top_y, bot_y = 1.95, -1.95
     single, b1 = lens_element(-0.4, 0.8, 6.2, -6.2, half, "air", material, "air", y0=top_y)
@@ -393,7 +384,7 @@ def build_achromat(material: str = "bk7") -> Bench:
     return Bench(
         key="achromat-doublet",
         title="Achromatic Doublet",
-        subtitle="Single crown lens vs cemented crown + flint doublet",
+        subtitle=f"Single {MATERIAL_NAMES[material]} lens vs cemented doublet with SF11",
         bounds=bounds,
         surfaces=single + dbl,
         sources=[src_top, src_bot],
@@ -447,19 +438,35 @@ def configure(
     beam_width: float | None = None,
 ) -> Bench:
     """Apply studio/CLI overrides. Material swap rebuilds dielectric bodies."""
-    if material and material != bench.material and bench.key not in ("cassegrain-telescope",):
-        fresh = BUILDERS[bench.key](material)
-        bench = fresh
+    if material is not None and material != bench.material and material not in GLASS_CHOICES:
+        raise ValueError("unknown glass material")
+    if ray_count is not None and (not isinstance(ray_count, int) or ray_count < 1):
+        raise ValueError("ray count must be a positive integer")
+    if beam_angle is not None and not math.isfinite(beam_angle):
+        raise ValueError("beam angle must be finite")
+    if beam_width is not None and (not math.isfinite(beam_width) or beam_width <= 0):
+        raise ValueError("beam width must be finite and positive")
+    if material and material != bench.material and bench.key != "cassegrain-telescope":
+        bench = BUILDERS[bench.key](material)
     if dispersion is not None:
+        if not math.isfinite(dispersion) or dispersion < 0:
+            raise ValueError("dispersion must be finite and non-negative")
+        # All preset glasses have normal dispersion. The red endpoint has the lowest n.
+        for glass in {body.material for body in bench.bodies}:
+            if refractive_index(glass, LAMBDA_MAX, dispersion) <= 1:
+                raise ValueError("dispersion places the glass index at or below air")
         bench.dispersion = dispersion
     for src in bench.sources:
         if beam_angle is not None:
-            src.angle_deg = src.angle_deg + beam_angle
+            src.angle_deg += beam_angle
         if ray_count is not None:
-            src.rays = max(1, int(ray_count))
+            src.rays = ray_count
         if beam_width is not None:
-            src.width = src.width * beam_width / bench.beam_width
+            src.width *= beam_width / bench.beam_width
     if beam_angle is not None:
-        bench.beam_angle = beam_angle
+        bench.beam_angle += beam_angle
+    if ray_count is not None:
+        bench.ray_count = ray_count
+    if beam_width is not None:
+        bench.beam_width = beam_width
     return bench
-

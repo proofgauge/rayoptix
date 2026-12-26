@@ -8,6 +8,9 @@ Fresnel splitting, total internal reflection and Sellmeier dispersion. Every wav
 painted with a CIE-inspired spectral colour and accumulated additively into an HDR
 optical-bench buffer with a logarithmic response, so rainbows and caustics genuinely glow.
 
+The original v1.0.0 examples below show the six benches. To reproduce the current
+measurements and annotations, run the CLI examples below.
+
 ![demo](docs/demo.gif)
 
 ![proof sheet](docs/proof-sheet.png)
@@ -40,9 +43,13 @@ $$n^2(\lambda) = 1 + \sum_i \frac{B_i\lambda^2}{\lambda^2 - C_i}, \qquad \lambda
 | Diamond | 2.4175 | 55.3 |
 
 ### Rainbow angles
-For a drop of index $n$ and $k$ internal reflections, the Descartes ray satisfies
-$\cos i = \sqrt{(n^2-1)/(k(k+2))}$; the deviation gives the primary bow at **42.0°** and the
-secondary bow at **51.0°** from the antisolar point (water, 589 nm).
+For a sphere of index $n$ in air and $k$ internal reflections, the Descartes ray satisfies
+$\cos i = \sqrt{(n^2-1)/(k(k+2))}$. A stationary ray inside the aperture requires
+$1 < n < k+1$. At 589 nm, water gives a **42.03°** primary bow and a **50.98°**
+secondary bow measured from the direction opposite the incident beam. Diamond has no
+primary bow and has a secondary bow at **167.46°**. Dashed guides rotate with the beam
+and appear only for orders that exist. The angles describe the sphere even when a
+narrow or tilted beam misses the stationary ray.
 
 ## Presets
 
@@ -57,6 +64,8 @@ secondary bow at **51.0°** from the antisolar point (water, 589 nm).
 
 ## Installation
 
+Use Python 3.11 or later in a virtual environment.
+
 ```bash
 pip install -e .
 # with dev tools (pytest, ruff)
@@ -70,14 +79,61 @@ rayoptix list
 rayoptix render newton-prism -o prism.png
 rayoptix render rainbow-droplet -o diamond-drop.png --material diamond --dispersion 1.5
 rayoptix trace achromat-doublet --json
-rayoptix sheet -o docs/proof-sheet.png
-rayoptix demo -o docs/demo.gif
+rayoptix sheet -o build/proof-sheet.png
+rayoptix demo -o build/demo.gif
 rayoptix studio --port 8765
 ```
 
-Shared overrides for `render` and `trace`: `--angle` (beam angle offset, deg), `--rays`,
-`--material {bk7,sf11,water,diamond}`, `--dispersion` (0 = no dispersion, 1 = physical) and
-`--width` (beam-width scale).
+### Compare two angles of incidence
+
+```bash
+rayoptix trace newton-prism --angle 0 --json > nominal.json
+rayoptix trace newton-prism --angle 4 --json > tilted.json
+rayoptix trace newton-prism --dispersion 0 --json > control.json
+```
+
+The 60° SF11 prism has an entrance normal at −2° and a default source direction of
+60°. The two scalar Snell equations give the following results for the direct rays.
+
+| Run | Incidence | d-line minimum deviation | 450–650 nm separation |
+|---|---:|---:|---:|
+| Nominal | 62° | 66.342664° | 6.044974° |
+| Tilted | 66° | 66.342664° | 5.268287° |
+| Dispersion off | 62° | 66.342664° | 0° |
+
+Minimum deviation is an analytic property of a prism. At the symmetric path,
+$\sin i = n_d \sin(30°)$, so there is no direct minimum for $n_d \ge 2$.
+The fan separation is measured between the traced exit directions at 450 and
+650 nm after two transmissions. The value is unavailable if either wavelength
+has no direct exit or if the beam illuminates multiple exit directions.
+
+### Reading a trace
+
+- `settings` records the effective material, angle offset, width scale, dispersion,
+  spatial rays per source, wavelengths per source and number of sources.
+  `--angle` is a finite offset in degrees. `--width` is a positive scale and `--rays`
+  is a positive integer. A single ray samples the centre of each source.
+  The fibre uses three monochromatic rays of zero width, so increasing the
+  count duplicates each path. The telescope uses mirrors regardless of glass choice.
+- `--material` selects `bk7`, `sf11`, `water` or `diamond`. `--dispersion` scales
+  the wavelength-dependent part of the index relative to the d line. Use 1 for the
+  glass model, 0 for no dispersion or a higher value to exaggerate colour separation.
+  The scale must be finite, non-negative and keep every glass index above air.
+- `measurements` contains unrounded numbers. Keys ending in `_deg` use degrees.
+  `null` marks unavailable values, including the Abbe number `v_d` at zero dispersion.
+  The separate `telemetry` object contains the rounded display strings.
+- Lens coordinates use the same length units as the bench. Focus values use
+  on-axis probes independently of the selected tilt. The spherical lens compares
+  a near-axis ray to a ray at half the beam width. The signed colour shift is
+  $x_F - x_C$ at 486.13 and 656.27 nm. The sixfold insets appear for on-axis sources.
+- `surface_hits` counts intersections including internally reflected branches.
+  `segments` counts path segments and `tir_events` counts total internal reflections.
+  The HUD ray count includes each wavelength launched. For the default prism,
+  7 positions × 25 wavelengths produce 175 incident rays.
+
+These are geometric-optics teaching models. Tracing stops at a depth or brightness
+threshold. The rendered colours, glow and exposure are illustrative. Use the numeric
+measurements for comparisons across runs, as fonts and image codecs may vary.
 
 ## Studio
 

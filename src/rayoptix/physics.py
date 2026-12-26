@@ -74,12 +74,34 @@ def refractive_index(material: str, lam_nm: float, dispersion: float = 1.0) -> f
     return nd + dispersion * (n - nd)
 
 
-def abbe_number(material: str) -> float:
-    """Abbe number V_d = (n_d - 1) / (n_F - n_C)."""
-    nd = refractive_index(material, LAMBDA_D)
-    nf = refractive_index(material, LAMBDA_F)
-    nc = refractive_index(material, LAMBDA_C)
-    return (nd - 1.0) / (nf - nc)
+def abbe_number(material: str, dispersion: float = 1.0) -> float | None:
+    """Effective V_d = (n_d - 1) / (n_F - n_C), or None for zero colour spread."""
+    nd = refractive_index(material, LAMBDA_D, dispersion)
+    nf = refractive_index(material, LAMBDA_F, dispersion)
+    nc = refractive_index(material, LAMBDA_C, dispersion)
+    return (nd - 1.0) / (nf - nc) if nf != nc else None
+
+
+def prism_min_deviation(n: float) -> float | None:
+    """Minimum deviation in radians through two faces of a 60° prism in air."""
+    # A symmetric path requires sin(i) = n sin(30°). Grazing rays carry no flux.
+    if not 1.0 <= n < 2.0:
+        return None
+    return 2 * math.asin(n / 2) - math.pi / 3
+
+
+def rainbow_angle(n: float, k: int) -> float | None:
+    """Stationary deflection from the antisolar direction in radians, if it exists."""
+    if not isinstance(k, int) or k < 1:
+        raise ValueError("the number of internal reflections must be a positive integer")
+    # An interior extremum needs 0 < cos(i) < 1. At n = k + 1 it collapses to the axis.
+    if not 1.0 < n < k + 1:
+        return None
+    cos_i = math.sqrt((n * n - 1) / (k * (k + 2)))
+    i = math.acos(cos_i)
+    r = math.asin(math.sin(i) / n)
+    deviation = 2 * (i - r) + k * (math.pi - 2 * r)
+    return abs(math.remainder(deviation - math.pi, 2 * math.pi))
 
 
 def critical_angle(n1: float, n2: float) -> float:
@@ -465,15 +487,22 @@ def trace_ray(
 def exit_point(
     o: np.ndarray, d: np.ndarray, bounds: tuple[float, float, float, float]
 ) -> np.ndarray:
-    xmin, xmax, ymin, ymax = bounds
-    ts = []
-    for val, comp in ((xmin, 0), (xmax, 0), (ymin, 1), (ymax, 1)):
-        if abs(d[comp]) > 1e-15:
-            t = (val - o[comp]) / d[comp]
-            if t > 1e-12:
-                ts.append(t)
-    t = min(ts) if ts else 0.0
-    return o + t * d
+    """Far boundary of the visible ray, including sources outside the view."""
+    near, far = 0.0, math.inf
+    for low, high, origin, direction in (
+        (*bounds[:2], o[0], d[0]),
+        (*bounds[2:], o[1], d[1]),
+    ):
+        if abs(direction) <= 1e-15:
+            if not low <= origin <= high:
+                return o
+            continue
+        a, b = (low - origin) / direction, (high - origin) / direction
+        near = max(near, min(a, b))
+        far = min(far, max(a, b))
+        if near > far:
+            return o
+    return o + far * d if math.isfinite(far) else o
 
 
 def trace_source(

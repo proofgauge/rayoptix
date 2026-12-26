@@ -33,28 +33,30 @@ select{width:100%;background:#11162a;color:#fff;border:1px solid #2a3658;border-
 <div id="panel"><h1>rayoptix</h1><p class="sub">spectral geometric optics studio</p>
 <label>Preset</label><select id="preset">__PRESETS__</select>
 <label>Beam Angle (deg) <span id="v_angle">0</span></label><input type="range" id="angle" min="-20" max="20" step="0.5" value="0">
-<label>Ray Count <span id="v_rays">default</span></label><input type="range" id="rays" min="1" max="80" step="1" value="0">
+<label>Ray Count <span id="v_rays">default</span></label><input type="range" id="rays" min="0" max="80" step="1" value="0">
 <label>Glass Material</label><select id="material"><option value="">preset default</option>__MATS__</select>
 <label>Dispersion Strength <span id="v_disp">1.00</span></label><input type="range" id="disp" min="0" max="3" step="0.05" value="1">
 <label>Beam Width <span id="v_width">1.00</span></label><input type="range" id="width" min="0.2" max="1.6" step="0.05" value="1">
 <div id="hud"></div></div>
 <div id="view"><img id="img" alt="optical bench"></div>
 <script>
-const $=id=>document.getElementById(id);let timer=null;
-function upd(){['angle','disp','width'].forEach(k=>{});
+const $=id=>document.getElementById(id);let timer=null, revision=0;
+function upd(){
  $('v_angle').textContent=(+$('angle').value).toFixed(1);
  $('v_rays').textContent=(+$('rays').value)||'default';
  $('v_disp').textContent=(+$('disp').value).toFixed(2);
  $('v_width').textContent=(+$('width').value).toFixed(2);}
-async function render(){upd();
+async function render(){upd();const id=++revision;
  const q=new URLSearchParams({preset:$('preset').value,angle:$('angle').value,dispersion:$('disp').value,width:$('width').value});
  if(+$('rays').value>0)q.set('rays',$('rays').value);
  if($('material').value)q.set('material',$('material').value);
  const r=await fetch('/api/render?'+q.toString());const j=await r.json();
+ if(id!==revision)return;
+ if(!r.ok){$('hud').textContent=j.error;return;}
  if(j.image){$('img').src='data:image/png;base64,'+j.image;
   $('hud').innerHTML=j.telemetry.map(t=>'<div><span>'+t[0]+'</span><span>'+t[1]+'</span></div>').join('');}}
-function schedule(){upd();clearTimeout(timer);timer=setTimeout(render,120);}
-$('preset').onchange=()=>{$('rays').value=0;render();};
+function schedule(){revision++;upd();clearTimeout(timer);timer=setTimeout(render,120);}
+$('preset').onchange=()=>{clearTimeout(timer);$('rays').value=0;render();};
 ['angle','rays','material','disp','width'].forEach(id=>{$(id).oninput=schedule;});
 render();
 </script></body></html>
