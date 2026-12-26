@@ -29,16 +29,60 @@ input[type=range]{width:100%;accent-color:#7aa2ff}
 select{width:100%;background:#11162a;color:#fff;border:1px solid #2a3658;border-radius:6px;padding:6px}
 #hud{margin-top:18px;font-family:ui-monospace,Menlo,monospace;font-size:12px;color:#cfd8f5}
 #hud div{display:flex;justify-content:space-between;border-bottom:1px dotted #22304f;padding:3px 0}
+
+input:focus-visible, select:focus-visible, textarea:focus-visible,
+button:focus-visible, a:focus-visible {
+  outline: 3px solid #88dbff;
+  outline-offset: 2px;
+}
+@media (forced-colors: active) {
+  :focus-visible { outline-color: Highlight; }
+}
+
+nav { display: none; }
+#panel, #view { min-width: 0; }
+#panel { overflow-wrap: anywhere; }
+#panel select { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
+#view img { box-sizing: border-box; min-width: 0; height: auto; object-fit: contain; }
+@media (max-width: 800px) {
+  body { flex-direction: column; }
+  nav {
+    position: sticky; top: 0; z-index: 2; display: flex;
+    background: #0c111c; border-bottom: 1px solid #30394c;
+  }
+  nav a {
+    flex: 1; text-align: center; padding: 14px 6px; color: #cce7ff;
+    font-size: 14px; line-height: 20px; text-underline-offset: 4px;
+  }
+  nav a:focus-visible { outline-offset: -4px; }
+  #panel, #view {
+    width: 100%; box-sizing: border-box; scroll-margin-top: 56px;
+  }
+  #panel { padding: 16px; border-right: 0; }
+  #panel input[type=range] { margin-inline: 0; min-height: 28px; }
+  #panel select, #panel button { min-height: 38px; }
+  #view { padding: 12px; flex: none; }
+  #view img { width: 100%; max-height: none; }
+}
+#retry {
+  background: #17223b; color: white; border: 1px solid #7aa2ff;
+  border-radius: 6px; margin-top: 12px; padding: 8px 14px;
+}
+#hud span + span { margin-left: 8px; text-align: right; }
 </style></head><body>
-<div id="panel"><h1>rayoptix</h1><p class="sub">spectral geometric optics studio</p>
-<label>Preset</label><select id="preset">__PRESETS__</select>
-<label>Beam Angle (deg) <span id="v_angle">0</span></label><input type="range" id="angle" min="-20" max="20" step="0.5" value="0">
-<label>Ray Count <span id="v_rays">default</span></label><input type="range" id="rays" min="0" max="80" step="1" value="0">
-<label>Glass Material</label><select id="material"><option value="">preset default</option>__MATS__</select>
-<label>Dispersion Strength <span id="v_disp">1.00</span></label><input type="range" id="disp" min="0" max="3" step="0.05" value="1">
-<label>Beam Width <span id="v_width">1.00</span></label><input type="range" id="width" min="0.2" max="1.6" step="0.05" value="1">
-<div id="hud"></div></div>
-<div id="view"><img id="img" alt="optical bench"></div>
+<nav aria-label="Studio sections">
+  <a href="#panel">Settings</a>
+  <a href="#view">Preview</a>
+</nav>
+<div id="panel" tabindex="-1"><h1>rayoptix</h1><p class="sub">spectral geometric optics studio</p>
+<label for="preset">Preset</label><select id="preset">__PRESETS__</select>
+<label for="angle">Beam Angle (deg) <span id="v_angle">0</span></label><input type="range" id="angle" min="-20" max="20" step="0.5" value="0">
+<label for="rays">Ray Count <span id="v_rays">default</span></label><input type="range" id="rays" min="0" max="80" step="1" value="0">
+<label for="material">Glass Material</label><select id="material"><option value="">preset default</option>__MATS__</select>
+<label for="disp">Dispersion Strength <span id="v_disp">1.00</span></label><input type="range" id="disp" min="0" max="3" step="0.05" value="1">
+<label for="width">Beam Width <span id="v_width">1.00</span></label><input type="range" id="width" min="0.2" max="1.6" step="0.05" value="1">
+<div id="hud" role="status"></div><button id="retry" hidden>Retry preview</button></div>
+<div id="view" tabindex="-1"><img id="img" alt="optical bench"></div>
 <script>
 const $=id=>document.getElementById(id);let timer=null, revision=0;
 function upd(){
@@ -50,12 +94,26 @@ async function render(){upd();const id=++revision;
  const q=new URLSearchParams({preset:$('preset').value,angle:$('angle').value,dispersion:$('disp').value,width:$('width').value});
  if(+$('rays').value>0)q.set('rays',$('rays').value);
  if($('material').value)q.set('material',$('material').value);
- const r=await fetch('/api/render?'+q.toString());const j=await r.json();
+ $('retry').hidden=true;
+ const showError = message => {
+   $('hud').textContent=message;
+   $('img').removeAttribute('src');
+   $('retry').hidden=false;
+ };
+ let r, j;
+ try {
+   r=await fetch('/api/render?'+q.toString());
+   j=await r.json();
+ } catch {
+   if(id===revision)showError('Preview unavailable.');
+   return;
+ }
  if(id!==revision)return;
- if(!r.ok){$('hud').textContent=j.error;return;}
+ if(!r.ok||!j.image){showError(j.error||'Preview unavailable.');return;}
  if(j.image){$('img').src='data:image/png;base64,'+j.image;
   $('hud').innerHTML=j.telemetry.map(t=>'<div><span>'+t[0]+'</span><span>'+t[1]+'</span></div>').join('');}}
 function schedule(){revision++;upd();clearTimeout(timer);timer=setTimeout(render,120);}
+$('retry').onclick=()=>{clearTimeout(timer);render();};
 $('preset').onchange=()=>{clearTimeout(timer);$('rays').value=0;render();};
 ['angle','rays','material','disp','width'].forEach(id=>{$(id).oninput=schedule;});
 render();
