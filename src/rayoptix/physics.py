@@ -20,6 +20,8 @@ LAMBDA_D = 587.56  # helium d-line
 LAMBDA_F = 486.13  # hydrogen F-line
 LAMBDA_C = 656.27  # hydrogen C-line
 EPS = 1e-9
+RELATIVE_CUTOFF = 2e-5
+MIRROR_REFLECTANCE = 0.985
 
 # Sellmeier coefficients: n^2 - 1 = sum(B_i * lambda^2 / (lambda^2 - C_i)), lambda in um.
 SELLMEIER: dict[str, tuple[tuple[float, ...], tuple[float, ...]]] = {
@@ -74,12 +76,34 @@ def refractive_index(material: str, lam_nm: float, dispersion: float = 1.0) -> f
     return nd + dispersion * (n - nd)
 
 
-def abbe_number(material: str) -> float:
-    """Abbe number V_d = (n_d - 1) / (n_F - n_C)."""
-    nd = refractive_index(material, LAMBDA_D)
-    nf = refractive_index(material, LAMBDA_F)
-    nc = refractive_index(material, LAMBDA_C)
-    return (nd - 1.0) / (nf - nc)
+def abbe_number(material: str, dispersion: float = 1.0) -> float | None:
+    """Effective V_d = (n_d - 1) / (n_F - n_C), or None for zero colour spread."""
+    nd = refractive_index(material, LAMBDA_D, dispersion)
+    nf = refractive_index(material, LAMBDA_F, dispersion)
+    nc = refractive_index(material, LAMBDA_C, dispersion)
+    return (nd - 1.0) / (nf - nc) if nf != nc else None
+
+
+def prism_min_deviation(n: float) -> float | None:
+    """Minimum deviation in radians through two faces of a 60° prism in air."""
+    # A symmetric path requires sin(i) = n sin(30°). Grazing rays carry no flux.
+    if not 1.0 <= n < 2.0:
+        return None
+    return 2 * math.asin(n / 2) - math.pi / 3
+
+
+def rainbow_angle(n: float, k: int) -> float | None:
+    """Stationary deflection from the antisolar direction in radians, if it exists."""
+    if not isinstance(k, int) or k < 1:
+        raise ValueError("the number of internal reflections must be a positive integer")
+    # An interior extremum needs 0 < cos(i) < 1. At n = k + 1 it collapses to the axis.
+    if not 1.0 < n < k + 1:
+        return None
+    cos_i = math.sqrt((n * n - 1) / (k * (k + 2)))
+    i = math.acos(cos_i)
+    r = math.asin(math.sin(i) / n)
+    deviation = 2 * (i - r) + k * (math.pi - 2 * r)
+    return abs(math.remainder(deviation - math.pi, 2 * math.pi))
 
 
 def critical_angle(n1: float, n2: float) -> float:
@@ -146,7 +170,13 @@ def wavelength_to_rgb(lam: float) -> tuple[float, float, float]:
 
 def spectral_samples(count: int) -> tuple[np.ndarray, np.ndarray]:
     """Wavelengths across the visible band and linear RGB weights that sum to white."""
-    lams = np.linspace(LAMBDA_MIN, LAMBDA_MAX, count)
+    if isinstance(count, bool) or not isinstance(count, (int, np.integer)) or count < 1:
+        raise ValueError("sample count must be a positive integer")
+    if count == 1:
+        return np.array([LAMBDA_D]), np.ones((1, 3))
+    # Both visible endpoints have zero green response. For two samples
+    # use the centres of the half-bands to represent all three channels.
+    lams = np.array([475.0, 625.0]) if count == 2 else np.linspace(LAMBDA_MIN, LAMBDA_MAX, count)
     cols = np.array([wavelength_to_rgb(float(w)) for w in lams]) ** 2.2
     cols = cols / np.maximum(cols.sum(axis=0, keepdims=True), 1e-12)
     return lams, cols
@@ -211,18 +241,24 @@ class Arc(Surface):
     def hit(self, o: np.ndarray, d: np.ndarray) -> tuple[float, np.ndarray] | None:
         c = np.asarray(self.c, float)
         oc = o - c
+        # Perpendicular distance avoids subtracting two large squared
+        # distances when the origin is far from a small circular target.
+        a = float(np.dot(d, d))
+        if a == 0:
+            return None
         b = float(np.dot(oc, d))
-        cc = float(np.dot(oc, oc)) - self.r * self.r
-        disc = b * b - cc
+        cross = float(oc[0] * d[1] - oc[1] * d[0])
+        disc = a * self.r * self.r - cross * cross
         if disc < 0:
             return None
         sq = math.sqrt(disc)
-        for t in (-b - sq, -b + sq):
+        for offset in (-sq, sq):
+            t = (offset - b) / a
             if t <= EPS:
                 continue
-            p = o + t * d
-            if self._in_range(p - c):
-                return t, (p - c) / self.r
+            radial = (offset * d + cross * np.array([d[1], -d[0]])) / a
+            if self._in_range(radial):
+                return t, radial / self.r
         return None
 
     def _in_range(self, v: np.ndarray) -> bool:
@@ -320,17 +356,22 @@ class Hyperbola(Surface):
 
 
 def _quadratic_roots(a: float, b: float, c: float) -> tuple[float, ...]:
-    if abs(a) < 1e-15:
-        if abs(b) < 1e-15:
+    a, b, c = float(a), float(b), float(c)
+    if a == 0.0:
+        if b == 0.0:
             return ()
-        return (-c / b,)
+        root = -c / b
+        return (root,) if math.isfinite(root) else ()
     disc = b * b - 4 * a * c
     if disc < 0:
         return ()
-    sq = math.sqrt(disc)
-    r1 = (-b - sq) / (2 * a)
-    r2 = (-b + sq) / (2 * a)
-    return (min(r1, r2), max(r1, r2))
+    # Compute the larger root without cancellation and recover the other
+    # from their product. Near-axis rays can have roots many orders apart.
+    q = -0.5 * (b + math.copysign(math.sqrt(disc), b))
+    if q == 0:
+        return (0.0,)
+    r1, r2 = q / a, c / q
+    return tuple(t for t in sorted((r1, r2)) if math.isfinite(t))
 
 
 def polygon(points: list[Vec], material: str, group: str = "glass") -> list[Surface]:
@@ -366,11 +407,38 @@ class RaySegment:
 
 
 @dataclass
+class PowerBudget:
+    """Terminal branches in scalar source units, independent of RGB display weights."""
+
+    launched: float = 0.0
+    escaped: float = 0.0
+    absorbed: float = 0.0
+    mirror_loss: float = 0.0
+    below_cutoff: float = 0.0
+    depth_limited: float = 0.0
+
+
+@dataclass
 class TraceResult:
     segments: list[RaySegment] = field(default_factory=list)
     exits: list[tuple[Vec, Vec, float, float]] = field(default_factory=list)
     tir_events: int = 0
     hits: int = 0
+    power: PowerBudget = field(default_factory=PowerBudget)
+
+
+def power_report(results: list[TraceResult]) -> dict[str, float]:
+    """Aggregate scalar power, separating absorption from numerical truncation."""
+    outcomes = ("escaped", "absorbed", "mirror_loss", "below_cutoff", "depth_limited")
+    totals = {
+        name: math.fsum(getattr(r.power, name) for r in results)
+        for name in ("launched", *outcomes)
+    }
+    launched = totals["launched"]
+    unresolved = totals["below_cutoff"] + totals["depth_limited"]
+    totals["unresolved_fraction"] = unresolved / launched if launched else 0.0
+    totals["balance_error"] = launched - math.fsum(totals[k] for k in outcomes)
+    return totals
 
 
 @dataclass
@@ -390,7 +458,12 @@ class Source:
 
 def _unit(v) -> np.ndarray:
     a = np.asarray(v, float)
-    return a / np.linalg.norm(a)
+    if a.shape != (2,) or not np.isfinite(a).all():
+        raise ValueError("direction must be a finite 2D vector")
+    length = math.hypot(*a)
+    if not 0 < length < math.inf:
+        raise ValueError("direction must have finite nonzero length")
+    return a / length
 
 
 def trace_ray(
@@ -407,8 +480,30 @@ def trace_ray(
     max_depth: int = 14,
     min_intensity: float = 2e-5,
     skip: Surface | None = None,
+    *,
+    sample_weight: float = 1.0,
 ) -> None:
-    stack = [(np.asarray(origin, float), _unit(direction), intensity, medium, 0, skip)]
+    """Trace one wavelength. min_intensity is absolute in this low-level API.
+
+    sample_weight affects scalar power accounting only. Segment intensities
+    are per wavelength, since the renderer applies a separate RGB response.
+    """
+    if not math.isfinite(lam) or lam <= 0:
+        raise ValueError("wavelength must be finite and positive")
+    if not math.isfinite(dispersion) or dispersion < 0:
+        raise ValueError("dispersion must be finite and nonnegative")
+    if any(not math.isfinite(x) or x < 0 for x in (intensity, min_intensity, sample_weight)):
+        raise ValueError("intensity, minimum intensity and sample weight must be finite and nonnegative")
+    if isinstance(max_depth, bool) or not isinstance(max_depth, (int, np.integer)) or max_depth < 0:
+        raise ValueError("max_depth must be a nonnegative integer")
+    origin = np.asarray(origin, float)
+    if origin.shape != (2,) or not np.isfinite(origin).all():
+        raise ValueError("origin must be a finite 2D vector")
+    stack = [(origin, _unit(direction), intensity, medium, 0, skip)]
+    budget = result.power
+    budget.launched += intensity * sample_weight
+    if intensity == 0:
+        return
     while stack:
         o, d, inten, med, depth, _ignore = stack.pop()
         best_t, best_s, best_n = math.inf, None, None
@@ -417,6 +512,7 @@ def trace_ray(
             if h is not None and h[0] < best_t:
                 best_t, best_n, best_s = h[0], h[1], s
         if best_s is None:
+            budget.escaped += inten * sample_weight
             end = exit_point(o, d, bounds)
             result.segments.append(
                 RaySegment((o[0], o[1]), (end[0], end[1]), color, inten, lam, depth, med)
@@ -428,15 +524,24 @@ def trace_ray(
         result.segments.append(
             RaySegment((o[0], o[1]), (p[0], p[1]), color, inten, lam, depth, med)
         )
-        if best_s.kind == "absorber" or depth >= max_depth or inten < min_intensity:
+        if best_s.kind == "absorber":
+            budget.absorbed += inten * sample_weight
+            continue
+        if depth >= max_depth:
+            budget.depth_limited += inten * sample_weight
+            continue
+        if inten < min_intensity:
+            budget.below_cutoff += inten * sample_weight
             continue
         geo_n = best_n
         n = geo_n if float(np.dot(d, geo_n)) < 0 else -geo_n
         if best_s.kind == "mirror":
             if best_s.one_sided and float(np.dot(d, geo_n)) < 0:
+                budget.absorbed += inten * sample_weight
                 continue  # back of the mirror: central obstruction / coating
             r = reflect(d, n)
-            stack.append((p + r * 1e-7, r, inten * 0.985, med, depth + 1, best_s))
+            budget.mirror_loss += inten * (1 - MIRROR_REFLECTANCE) * sample_weight
+            stack.append((p + r * 1e-7, r, inten * MIRROR_REFLECTANCE, med, depth + 1, best_s))
             continue
         side_is_front = float(np.dot(d, geo_n)) < 0
         m_in, m_out = (
@@ -454,26 +559,37 @@ def trace_ray(
         cos_t = math.sqrt(1 - sin2_t)
         refl = fresnel_reflectance(n1, cos_i, n2, cos_t)
         t_dir = refract(d, n, n1, n2)
-        if refl * inten >= min_intensity * 0.5:
-            stack.append((p + r_dir * 1e-7, r_dir, inten * refl, m_in, depth + 1, best_s))
-        if t_dir is not None and inten * (1 - refl) >= min_intensity * 0.5:
-            stack.append(
-                (p + t_dir * 1e-7, t_dir, inten * (1 - refl), m_out, depth + 1, best_s)
-            )
+        reflected = inten * refl
+        transmitted = inten * (1 - refl)
+        if reflected > 0 and reflected >= min_intensity:
+            stack.append((p + r_dir * 1e-7, r_dir, reflected, m_in, depth + 1, best_s))
+        else:
+            budget.below_cutoff += reflected * sample_weight
+        if t_dir is not None and transmitted > 0 and transmitted >= min_intensity:
+            stack.append((p + t_dir * 1e-7, t_dir, transmitted, m_out, depth + 1, best_s))
+        else:
+            budget.below_cutoff += transmitted * sample_weight
 
 
 def exit_point(
     o: np.ndarray, d: np.ndarray, bounds: tuple[float, float, float, float]
 ) -> np.ndarray:
-    xmin, xmax, ymin, ymax = bounds
-    ts = []
-    for val, comp in ((xmin, 0), (xmax, 0), (ymin, 1), (ymax, 1)):
-        if abs(d[comp]) > 1e-15:
-            t = (val - o[comp]) / d[comp]
-            if t > 1e-12:
-                ts.append(t)
-    t = min(ts) if ts else 0.0
-    return o + t * d
+    """Far boundary of the visible ray, including sources outside the view."""
+    near, far = 0.0, math.inf
+    for low, high, origin, direction in (
+        (*bounds[:2], o[0], d[0]),
+        (*bounds[2:], o[1], d[1]),
+    ):
+        if abs(direction) <= 1e-15:
+            if not low <= origin <= high:
+                return o
+            continue
+        a, b = (low - origin) / direction, (high - origin) / direction
+        near = max(near, min(a, b))
+        far = min(far, max(a, b))
+        if near > far:
+            return o
+    return o + far * d if math.isfinite(far) else o
 
 
 def trace_source(
@@ -485,6 +601,20 @@ def trace_source(
     medium: str = "air",
     spectral: bool = True,
 ) -> TraceResult:
+    """Trace equal-power wavelength samples at each spatial position.
+
+    Use a relative cutoff for each launch so refining the sampling does not
+    change the number of Fresnel branches followed along the same path.
+    """
+    for count in (source.rays, source.wavelengths):
+        if isinstance(count, bool) or not isinstance(count, (int, np.integer)) or count < 1:
+            raise ValueError("ray and wavelength counts must be positive integers")
+    if not math.isfinite(source.angle_deg) or not math.isfinite(source.offset):
+        raise ValueError("source angle and offset must be finite")
+    if not math.isfinite(source.width) or source.width < 0:
+        raise ValueError("source width must be finite and nonnegative")
+    if not math.isfinite(source.intensity) or source.intensity < 0:
+        raise ValueError("source intensity must be finite and nonnegative")
     result = TraceResult()
     ang = math.radians(source.angle_deg)
     d = np.array([math.cos(ang), math.sin(ang)])
@@ -517,5 +647,7 @@ def trace_source(
                 result,
                 dispersion=dispersion,
                 max_depth=max_depth,
+                min_intensity=per * RELATIVE_CUTOFF,
+                sample_weight=1.0 / len(lams),
             )
     return result
