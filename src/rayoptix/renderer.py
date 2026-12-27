@@ -7,17 +7,20 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from rayoptix import _gif
+from rayoptix._output import staged_image
 from rayoptix.physics import (
     LAMBDA_C,
     LAMBDA_D,
     LAMBDA_F,
     MATERIAL_NAMES,
+    RELATIVE_CUTOFF,
     TraceResult,
     abbe_number,
     critical_angle,
+    power_report,
     prism_min_deviation,
     rainbow_angle,
     refractive_index,
@@ -371,6 +374,32 @@ def telemetry(
     return rows
 
 
+def trace_report(
+    bench: Bench, results: list[TraceResult], *, angle_offset: float, width_scale: float
+) -> dict:
+    """Use the same sampled paths for a CLI report or the Studio download."""
+    values = measurements(bench, results)
+    return {
+        "preset": bench.key,
+        "settings": {
+            "material": bench.material,
+            "angle_offset_deg": angle_offset,
+            "width_scale": width_scale,
+            "dispersion": bench.dispersion,
+            "rays_per_source": bench.ray_count,
+            "wavelengths_per_source": bench.wavelengths,
+            "source_count": len(bench.sources),
+        },
+        "surface_hits": sum(r.hits for r in results),
+        "segments": sum(len(r.segments) for r in results),
+        "tir_events": sum(r.tir_events for r in results),
+        "termination": {"max_depth": bench.max_depth, "relative_cutoff": RELATIVE_CUTOFF},
+        "power": power_report(results),
+        "measurements": values,
+        "telemetry": dict(telemetry(bench, results, values=values)),
+    }
+
+
 # --------------------------------------------------------------------------- annotations
 
 
@@ -512,6 +541,15 @@ def render_scene(
     hud: bool = True,
     results: list[TraceResult] | None = None,
 ) -> Image.Image:
+    if width <= 0 or height <= 0:
+        raise ValueError("Image dimensions must be positive")
+    if width < 480 or 16 * height < 9 * width:
+        # Small inset captions need a minimum layout width. Scale the complete
+        # composition uniformly to preserve angles and the 6x magnification.
+        layout_w = max(480, min(width, 16 * height // 9))
+        layout_h = max((9 * layout_w + 15) // 16, min(480, round(layout_w * height / width)))
+        full = render_scene(bench, layout_w, layout_h, hud, results)
+        return ImageOps.pad(full, (width, height), method=Image.Resampling.LANCZOS, color=(5, 6, 12))
     scale = width / 960
     if results is None:
         results = simulate(bench)
@@ -684,6 +722,13 @@ def render_frame(preset: str, width: int = 960, height: int = 540, **overrides) 
 
 
 def render_proof_sheet(path: str | Path, panel_w: int = 800, panel_h: int = 450) -> Path:
+    path = Path(path)
+    with staged_image(path) as pending:
+        _proof_sheet(panel_w, panel_h).save(pending, optimize=True)
+    return path
+
+
+def _proof_sheet(panel_w: int, panel_h: int) -> Image.Image:
     keys = list_presets()
     gap = 14
     head = 64
@@ -704,10 +749,7 @@ def render_proof_sheet(path: str | Path, panel_w: int = 800, panel_h: int = 450)
         y = head + gap + (i // 3) * (panel_h + gap)
         sheet.paste(img, (x, y))
         dr.rectangle([x - 1, y - 1, x + panel_w, y + panel_h], outline=(50, 64, 96), width=1)
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    sheet.save(path, optimize=True)
-    return path
+    return sheet
 
 
 def render_demo_gif(

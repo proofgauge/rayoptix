@@ -186,8 +186,42 @@ a neutral d-line probe or the centres of two wavelength intervals (475 and
 ## Studio
 
 `rayoptix studio` starts a dark-mode local web UI (standard library only) with controls for
-Preset, Beam Angle (deg), Ray Count, Glass Material (BK7 / SF11 / Water / Diamond),
-Dispersion Strength and Beam Width, plus live optical telemetry.
+Preset, Beam Angle offset (degrees), Ray Count per source, Glass Material
+(BK7 / SF11 / Water / Diamond), Dispersion Strength and Beam Width scale.
+
+### Save a diagram together with its measurements
+
+Choose **Newton Prism** and click **Reset to preset**. The initial ray count
+is seven spatial positions. One step to the right gives eight positions,
+each sampled at 25 wavelengths. Moving the slider to zero uses the preset
+count. Changing benches loads the new ray count. Use **Reset to preset**
+to clear all overrides. The mirror bench disables the glass controls.
+
+For a classroom comparison, set the angle offset to 4°, the ray count to 1
+and the width scale to 1.20. The centre ray samples 25 wavelengths and
+the 450–650 nm fan spans about 5.27°. **Save PNG** downloads the displayed
+960 × 540 diagram. **Trace JSON** saves its settings, unrounded
+measurements, termination criteria and power accounting. Both files come
+from one simulation. During an edit or after an error, the old image,
+measurements and download links are unavailable.
+
+Reproduce this example from the CLI with the commands below. The trace
+has the same fields as Studio's JSON. Compare the parsed values, since
+indentation and numeric formatting can differ.
+
+```sh
+rayoptix render newton-prism --angle 4 --rays 1 --width 1.2 -o tilted.png
+rayoptix trace newton-prism --angle 4 --rays 1 --width 1.2 --json
+rayoptix render achromat-doublet --width-px 320 --height-px 180 -o inset.png
+```
+
+For small diagrams the renderer scales the complete layout to keep the
+focus labels and readings separate. Extra-wide canvases get side margins
+so angles and circles retain their shape. Use 960 × 540 or larger for
+reading measurements. Still images and proof sheets are encoded beside
+the destination and replace it after a successful save. Use regular files,
+avoid concurrent writers and leave space for a temporary copy. A symbolic
+link at the final output name is rejected.
 
 ## Development
 
@@ -202,7 +236,10 @@ MIT © 2026 proofgauge
 
 ### Using Studio in a narrow window
 
-At widths up to 800 px, use the Settings and Preview links to move between the controls and a full-width image. The browser test checks both links, the rendered preview width and the form labels at eight window sizes. If rendering fails, use Retry preview to keep the selected parameters. The test also simulates a dropped request and verifies recovery.
+At widths up to 800 px, use the Settings and Preview links to move between the controls and a full-width image. The browser test checks both links, the rendered preview width and the form labels at eight window sizes. If rendering fails, use Retry preview to keep the selected parameters. The test also checks recovery, a delayed response, reset and both actual downloads.
+
+Run `python -m pytest -q tests/test_studio_exports.py` for the offline CLI,
+Studio and file protection checks.
 
 Start Studio on the loopback interface. With Node.js, Playwright and its Chromium
 browser installed for testing, run this command in another terminal from the

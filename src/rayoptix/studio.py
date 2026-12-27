@@ -9,9 +9,9 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from rayoptix.physics import GLASS_CHOICES, MATERIAL_NAMES, power_report
+from rayoptix.physics import GLASS_CHOICES, MATERIAL_NAMES
 from rayoptix.presets import PRESET_INFO, get_preset, list_presets
-from rayoptix.renderer import build_bench, render_scene, simulate, telemetry
+from rayoptix.renderer import build_bench, render_scene, simulate, trace_report
 
 STUDIO_HTML = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>rayoptix studio</title>
@@ -64,10 +64,14 @@ nav { display: none; }
   #view { padding: 12px; flex: none; }
   #view img { width: 100%; max-height: none; }
 }
-#retry {
+button, #downloads a {
   background: #17223b; color: white; border: 1px solid #7aa2ff;
-  border-radius: 6px; margin-top: 12px; padding: 8px 14px;
+  border-radius: 6px; margin-top: 12px; padding: 10px 6px;
+  font: inherit; font-size: 14px; cursor: pointer; text-align: center;
 }
+#downloads { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+#downloads a[aria-disabled=true] { opacity: .55; cursor: wait; }
+#reset { background: #11162a; border-color: #43547b; width: 100%; }
 #hud span + span { margin-left: 8px; text-align: right; }
 </style></head><body>
 <nav aria-label="Studio sections">
@@ -76,54 +80,133 @@ nav { display: none; }
 </nav>
 <div id="panel" tabindex="-1"><h1>rayoptix</h1><p class="sub">spectral geometric optics studio</p>
 <label for="preset">Preset</label><select id="preset">__PRESETS__</select>
-<label for="angle">Beam Angle (deg) <span id="v_angle">0</span></label><input type="range" id="angle" min="-20" max="20" step="0.5" value="0">
-<label for="rays">Ray Count <span id="v_rays">default</span></label><input type="range" id="rays" min="0" max="80" step="1" value="0">
+<label for="angle">Beam Angle offset (°) <span id="v_angle">0</span></label><input type="range" id="angle" min="-20" max="20" step="0.5" value="0">
+<label for="rays">Ray Count per source <span id="v_rays"></span></label><input type="range" id="rays" min="0" max="80" step="1" value="0">
 <label for="material">Glass Material</label><select id="material"><option value="">preset default</option>__MATS__</select>
 <label for="disp">Dispersion Strength <span id="v_disp">1.00</span></label><input type="range" id="disp" min="0" max="3" step="0.05" value="1">
-<label for="width">Beam Width <span id="v_width">1.00</span></label><input type="range" id="width" min="0.2" max="1.6" step="0.05" value="1">
+<label for="width">Beam Width scale <span id="v_width">1.00</span></label><input type="range" id="width" min="0.2" max="1.6" step="0.05" value="1">
+<button type="button" id="reset">Reset to preset</button>
+<div id="downloads">
+  <a id="dlPng" aria-disabled="true">Save PNG</a>
+  <a id="dlJson" aria-disabled="true">Trace JSON</a>
+</div>
 <div id="hud" role="status"></div><button id="retry" hidden>Retry preview</button></div>
 <div id="view" tabindex="-1"><img id="img" alt="optical bench"></div>
 <script>
-const $=id=>document.getElementById(id);let timer=null, revision=0;
-function upd(){
- $('v_angle').textContent=(+$('angle').value).toFixed(1);
- $('v_rays').textContent=(+$('rays').value)||'default';
- $('v_disp').textContent=(+$('disp').value).toFixed(2);
- $('v_width').textContent=(+$('width').value).toFixed(2);}
-async function render(){upd();const id=++revision;
- const q=new URLSearchParams({preset:$('preset').value,angle:$('angle').value,dispersion:$('disp').value,width:$('width').value});
- if(+$('rays').value>0)q.set('rays',$('rays').value);
- if($('material').value)q.set('material',$('material').value);
- $('retry').hidden=true;
- const showError = message => {
-   $('hud').textContent=message;
-   $('img').removeAttribute('src');
-   $('retry').hidden=false;
- };
- let r, j;
- try {
-   r=await fetch('/api/render?'+q.toString());
-   j=await r.json();
- } catch {
-   if(id===revision)showError('Preview unavailable.');
-   return;
- }
- if(id!==revision)return;
- if(!r.ok||!j.image){showError(j.error||'Preview unavailable.');return;}
- if(j.image){$('img').src='data:image/png;base64,'+j.image;
-  $('hud').innerHTML=j.telemetry.map(t=>'<div><span>'+t[0]+'</span><span>'+t[1]+'</span></div>').join('');}}
-function schedule(){revision++;upd();clearTimeout(timer);timer=setTimeout(render,120);}
-$('retry').onclick=()=>{clearTimeout(timer);render();};
-$('preset').onchange=()=>{clearTimeout(timer);$('rays').value=0;render();};
-['angle','rays','material','disp','width'].forEach(id=>{$(id).oninput=schedule;});
-render();
+const $ = id => document.getElementById(id);
+const defaults = () => $('preset').selectedOptions[0].dataset;
+let timer, revision = 0, traceUrl;
+
+function updateReadouts() {
+  $('v_angle').textContent = Number($('angle').value).toFixed(1);
+  const rays = Number($('rays').value) || defaults().rays + ' (default)';
+  $('v_rays').textContent = rays;
+  $('rays').setAttribute('aria-valuetext', rays + ' per source');
+  $('v_disp').textContent = Number($('disp').value).toFixed(2);
+  $('v_width').textContent = Number($('width').value).toFixed(2);
+}
+
+function publish(data, image) {
+  const report = new Blob([JSON.stringify(data.trace, null, 2)], {type:'application/json'});
+  traceUrl = URL.createObjectURL(report);
+  $('img').src = image.src;
+  $('img').alt = $('preset').selectedOptions[0].textContent + ' optical diagram';
+  $('img').hidden = false;
+  $('dlPng').href = image.src;
+  $('dlPng').download = data.preset + '.png';
+  $('dlJson').href = traceUrl;
+  $('dlJson').download = data.preset + '-trace.json';
+  for (const link of [$('dlPng'), $('dlJson')]) link.removeAttribute('aria-disabled');
+  $('hud').replaceChildren();
+  for (const pair of data.telemetry) {
+    const row = document.createElement('div');
+    for (const text of pair) {
+      const cell = document.createElement('span');
+      cell.textContent = text;
+      row.append(cell);
+    }
+    $('hud').append(row);
+  }
+}
+
+async function render(id) {
+  const q = new URLSearchParams({
+    preset: $('preset').value, angle: $('angle').value,
+    dispersion: $('disp').value, width: $('width').value
+  });
+  if (Number($('rays').value)) q.set('rays', $('rays').value);
+  if ($('material').value) q.set('material', $('material').value);
+  let message = 'Preview unavailable.';
+  try {
+    const response = await fetch('/api/render?' + q);
+    const data = await response.json();
+    if (id !== revision) return;
+    if (!response.ok || !data.image || !data.trace) {
+      message = data.error || message;
+      throw new Error(message);
+    }
+    const image = new Image();
+    image.src = 'data:image/png;base64,' + data.image;
+    await image.decode();
+    if (id === revision) publish(data, image);
+  } catch {
+    if (id !== revision) return;
+    $('hud').textContent = message;
+    $('retry').hidden = false;
+  } finally {
+    if (id === revision) $('hud').removeAttribute('aria-busy');
+  }
+}
+
+function schedule(immediate = false) {
+  const id = ++revision;
+  clearTimeout(timer);
+  updateReadouts();
+  // Invalidate all three views of the old trace before the debounce starts.
+  $('img').hidden = true;
+  $('img').removeAttribute('src');
+  $('retry').hidden = true;
+  $('hud').setAttribute('aria-busy', 'true');
+  $('hud').textContent = 'Updating preview…';
+  for (const link of [$('dlPng'), $('dlJson')]) {
+    link.removeAttribute('href');
+    link.setAttribute('aria-disabled', 'true');
+  }
+  if (traceUrl) URL.revokeObjectURL(traceUrl);
+  traceUrl = null;
+  if (immediate) render(id);
+  else timer = setTimeout(() => render(id), 120);
+}
+
+function selectBench() {
+  $('rays').value = defaults().rays;
+  $('material').options[0].textContent = defaults().material + ' (default)';
+  const mirrors = $('preset').value === 'cassegrain-telescope';
+  $('material').disabled = $('disp').disabled = mirrors;
+  if (mirrors) {
+    $('material').value = '';
+    $('disp').value = 1;
+  }
+  schedule(true);
+}
+$('retry').onclick = () => schedule(true);
+$('reset').onclick = () => {
+  for (const key of ['angle', 'width', 'disp']) $(key).value = $(key).defaultValue;
+  $('material').value = '';
+  selectBench();
+};
+$('preset').onchange = selectBench;
+for (const key of ['angle', 'rays', 'material', 'disp', 'width']) $(key).oninput = () => schedule();
+selectBench();
 </script></body></html>
 """
 
 
 def studio_html() -> str:
     presets = "".join(
-        f'<option value="{k}">{PRESET_INFO[k][0]}</option>' for k in list_presets()
+        f'<option value="{p.key}" data-rays="{p.ray_count}" '
+        f'data-material="{MATERIAL_NAMES[p.material]}">{PRESET_INFO[p.key][0]}</option>'
+        for p in map(get_preset, list_presets())
     )
     mats = "".join(f'<option value="{m}">{MATERIAL_NAMES[m]}</option>' for m in GLASS_CHOICES)
     return STUDIO_HTML.replace("__PRESETS__", presets).replace("__MATS__", mats)
@@ -150,8 +233,9 @@ def render_studio_payload(
     img = render_scene(bench, *size, results=results)
     buf = io.BytesIO()
     img.save(buf, format="PNG")
-    power = power_report(results)
-    rows = telemetry(bench, results)
+    trace = trace_report(bench, results, angle_offset=angle, width_scale=width)
+    power = trace["power"]
+    rows = list(trace["telemetry"].items())
     rows.append(("escaped power", f"{power['escaped']:.6g} / {power['launched']:.6g}"))
     rows.append(("unresolved", f"{power['unresolved_fraction']:.5%}"))
     return {
@@ -159,6 +243,7 @@ def render_studio_payload(
         "telemetry": rows,
         "power": power,
         "preset": preset,
+        "trace": trace,
     }
 
 
@@ -196,7 +281,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     dispersion=float(qs.get("dispersion", ["1"])[0]),
                     width=float(qs.get("width", ["1"])[0]),
                 )
-                self._send(json.dumps(payload).encode(), "application/json")
+                self._send(json.dumps(payload, allow_nan=False).encode(), "application/json")
             except (KeyError, ValueError) as exc:
                 self._send(
                     json.dumps({"error": str(exc)}).encode(),

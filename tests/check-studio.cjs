@@ -2,6 +2,17 @@
 const assert = require("node:assert/strict");
 const { chromium, firefox, webkit } = require("playwright");
 
+async function save(page, id, filename) {
+  const [file] = await Promise.all([
+    page.waitForEvent("download"),
+    page.locator(id).click()
+  ]);
+  assert.equal(file.suggestedFilename(), filename);
+  const chunks = [];
+  for await (const chunk of await file.createReadStream()) chunks.push(chunk);
+  return Buffer.concat(chunks);
+}
+
 async function main() {
   const root = new URL(process.argv[2]);
   assert.equal(root.protocol, "http:");
@@ -13,12 +24,20 @@ async function main() {
   try {
     const page = await browser.newPage();
     page.setDefaultTimeout(60000);
+    const ready = () => page.waitForFunction(() => {
+      const image = document.querySelector("#img");
+      return !image.hidden && image.complete && image.naturalWidth === 960 &&
+        image.naturalHeight === 540 && document.querySelector("#dlPng").hasAttribute("href") &&
+        document.querySelector("#dlJson").hasAttribute("href");
+    });
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.route("**/*", route =>
       new URL(route.request().url()).origin === root.origin ? route.continue() : route.abort());
     await page.goto(root.href, { waitUntil: "domcontentloaded" });
     await page.waitForFunction(() => [...document.images].some(i => i.complete && i.naturalWidth > 0));
+    await ready();
+    assert.equal(await page.locator("#rays").inputValue(), "7");
     for (const width of [1280, 900, 800, 768, 420, 390, 360, 320]) {
       await page.setViewportSize({ width, height: 760 });
       await page.waitForFunction(w => innerWidth === w, width);
@@ -68,11 +87,62 @@ async function main() {
     await page.locator("#angle").press("ArrowRight");
     await page.getByText("Preview unavailable.").waitFor();
     assert.equal(await page.locator("#img").getAttribute("src"), null);
+    assert.equal(await page.locator("#dlPng").getAttribute("href"), null);
+    assert.equal(await page.locator("#dlJson").getAttribute("href"), null);
     await page.getByRole("button", { name: "Retry preview" }).click();
     await page.waitForFunction(() => document.querySelector("#img").naturalWidth > 0);
     assert.equal(await page.locator("#angle").inputValue(), "0.5");
+    await ready();
+
+    // Hold the next edit until a newer diagram and trace are both ready.
+    let release;
+    const hold = new Promise(resolve => { release = resolve; });
+    const atAngle = angle => response => {
+      const url = new URL(response.url());
+      return url.pathname === "/api/render" && url.searchParams.get("angle") === angle;
+    };
+    await page.route("**/api/render?**", async route => {
+      await hold;
+      await route.fulfill({status: 400, json: {error: "Old response"}});
+    }, {times: 1});
+    const delayed = page.waitForRequest(atAngle("1"));
+    await page.locator("#angle").press("ArrowRight");
+    await delayed;
+    const reply = page.waitForResponse(atAngle("4"));
+    await page.evaluate(() => {
+      for (const [key, value] of [["angle", "4"], ["rays", "1"], ["width", "1.2"]]) {
+        const control = document.getElementById(key);
+        control.value = value;
+        control.dispatchEvent(new Event("input", {bubbles: true}));
+      }
+      if (document.querySelector("#dlPng[href], #dlJson[href], #img[src]")) {
+        throw Error("An old export is still available during editing");
+      }
+    });
+    const rendered = await (await reply).json();
+    await ready();
+    const old = page.waitForResponse(atAngle("1"));
+    release();
+    await (await old).finished();
+    await page.evaluate(() => new Promise(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.ok((await page.locator("#hud").textContent()).includes("5.27°"));
+    const png = await save(page, "#dlPng", "newton-prism.png");
+    assert.ok(png.equals(Buffer.from(rendered.image, "base64")), "PNG differs from the preview");
+    const report = JSON.parse(await save(page, "#dlJson", "newton-prism-trace.json"));
+    assert.deepEqual(report, rendered.trace);
+    assert.equal(report.settings.angle_offset_deg, 4);
+    assert.equal(report.settings.width_scale, 1.2);
+    assert.equal(report.settings.rays_per_source, 1);
+    assert.ok(Math.abs(report.measurements.fan_450_650_deg - 5.268287) < 0.000001);
+
+    await page.locator("#reset").click();
+    await ready();
+    assert.equal(await page.locator("#angle").inputValue(), "0");
+    assert.equal(await page.locator("#width").inputValue(), "1");
+    assert.equal(await page.locator("#rays").inputValue(), "7");
     assert.deepEqual(errors, []);
-    console.log("Studio passed at eight widths");
+    console.log(engine + " passed at eight widths with retry, stale response, PNG and JSON checks");
   } finally {
     await browser.close();
   }

@@ -6,16 +6,16 @@ import argparse
 import json
 from pathlib import Path
 
-from rayoptix.physics import GLASS_CHOICES, RELATIVE_CUTOFF, power_report
+from rayoptix._output import staged_image
+from rayoptix.physics import GLASS_CHOICES
 from rayoptix.presets import PRESET_INFO, list_presets
 from rayoptix.renderer import (
     build_bench,
-    measurements,
     render_demo_gif,
     render_proof_sheet,
     render_scene,
     simulate,
-    telemetry,
+    trace_report,
 )
 from rayoptix.studio import serve_studio
 
@@ -110,10 +110,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{k:22s} {title} — {desc}")
         return 0
     if args.command == "render":
-        img = render_scene(bench, args.width_px, args.height_px, hud=not args.no_hud)
         out = Path(args.output)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        img.save(out)
+        try:
+            with staged_image(out) as pending:
+                render_scene(bench, args.width_px, args.height_px, hud=not args.no_hud).save(pending)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
         print(f"wrote {out}")
         return 0
     if args.command == "trace":
@@ -122,33 +124,13 @@ def main(argv: list[str] | None = None) -> int:
                 parser.error("--max-depth must be between 0 and 60")
             bench.max_depth = args.max_depth
         results = simulate(bench)
-        power = power_report(results)
-        values = measurements(bench, results)
-        rows = telemetry(bench, results, values=values)
-        data = {
-            "preset": bench.key,
-            "settings": {
-                "material": bench.material,
-                "angle_offset_deg": args.angle or 0.0,
-                "width_scale": args.width if args.width is not None else 1.0,
-                "dispersion": bench.dispersion,
-                "rays_per_source": bench.ray_count,
-                "wavelengths_per_source": bench.wavelengths,
-                "source_count": len(bench.sources),
-            },
-            "surface_hits": sum(r.hits for r in results),
-            "segments": sum(len(r.segments) for r in results),
-            "tir_events": sum(r.tir_events for r in results),
-            "termination": {"max_depth": bench.max_depth, "relative_cutoff": RELATIVE_CUTOFF},
-            "power": power,
-            "measurements": values,
-            "telemetry": dict(rows),
-        }
+        data = trace_report(bench, results, angle_offset=args.angle or 0.0, width_scale=args.width or 1.0)
         if args.as_json:
             print(json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False))
         else:
             print(f"{bench.title} ({bench.key})")
-            for k, v in rows:
+            power = data["power"]
+            for k, v in data["telemetry"].items():
                 print(f"  {k:18s} {v}")
             print(f"  {'escaped power':18s} {power['escaped']:.8g} / {power['launched']:.8g}")
             print(f"  {'unresolved':18s} {power['unresolved_fraction']:.5%}")
@@ -156,7 +138,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {'TIR events':18s} {data['tir_events']}")
         return 0
     if args.command == "sheet":
-        print(f"wrote {render_proof_sheet(args.output)}")
+        try:
+            print(f"wrote {render_proof_sheet(args.output)}")
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
         return 0
     if args.command == "demo":
         try:

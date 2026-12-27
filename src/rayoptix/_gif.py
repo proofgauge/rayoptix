@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import stat
-import tempfile
 from collections.abc import Sequence
 from numbers import Integral
 from pathlib import Path
 
 from PIL import Image
+
+from rayoptix._output import staged_image
 
 
 def validate(count: int, fps: int) -> None:
@@ -32,26 +32,13 @@ def delays(count: int, fps: int) -> list[int]:
     return result
 
 
-def _state(path: Path) -> tuple[int, ...] | None:
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
-        return None
-    if not stat.S_ISREG(info.st_mode):
-        raise ValueError(f"Expected a regular GIF output file: {path}")
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_mode
-
-
 def save(
     path: str | Path, frames: Sequence[Image.Image], fps: int, *, optimize: bool = True
 ) -> Path:
     """Encode next to the destination so a failed save leaves previous data intact."""
     timing = delays(len(frames), fps)
     target = Path(path)
-    initial = _state(target)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".rayoptix-") as directory:
-        pending = Path(directory) / "preview.gif"
+    with staged_image(target) as pending:
         frames[0].save(
             pending,
             format="GIF",
@@ -61,11 +48,4 @@ def save(
             loop=0,
             optimize=optimize,
         )
-        if not pending.stat().st_size:
-            raise OSError("The GIF encoder returned an empty file")
-        if initial is not None:
-            pending.chmod(initial[-1] & 0o777)
-        if _state(target) != initial:
-            raise OSError(f"Output changed while encoding: {target}")
-        pending.replace(target)
     return target
